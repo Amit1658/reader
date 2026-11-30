@@ -308,28 +308,35 @@ public class OverlayService extends Service {
         }
     }
 
-    private void runOCR(Bitmap bitmap) {
-        InputImage inputImage = InputImage.fromBitmap(bitmap, 0);
-        recognizer.process(inputImage).addOnSuccessListener(visionText -> {
-            String rawText = visionText.getText();
-            String cleanText = textProcessor.cleanText(rawText);
+   private void runOCR(Bitmap bitmap) {
+    InputImage inputImage = InputImage.fromBitmap(bitmap, 0);
+    recognizer.process(inputImage)
+            .addOnSuccessListener(visionText -> {
+                String rawText = visionText.getText();
+                String cleanText = textProcessor.cleanText(rawText);
 
-            if (cleanText.isEmpty() || cleanText.equals(lastSpokenText)) {
-                return;
-            }
-            lastSpokenText = cleanText;
+                if (cleanText.isEmpty() || cleanText.equals(lastSpokenText)) {
+                    return;
+                }
+                lastSpokenText = cleanText;
 
-            if (isTranslateOn) {
-                String protectedText = textProcessor.applyCustomRulesBeforeTranslation(cleanText);
-                translator.translate(protectedText).addOnSuccessListener(translated -> {
-                    String finalOutput = textProcessor.restoreCustomWordsAfterTranslation(translated);
-                    speakOut(finalOutput);
-                });
-            } else {
-                speakOut(cleanText);
-            }
-        });
-    }
+                if (isTranslateOn && translator != null) {
+                    String protectedText = textProcessor.applyCustomRulesBeforeTranslation(cleanText);
+                    translator.translate(protectedText)
+                            .addOnSuccessListener(translated -> {
+                                String finalOutput = textProcessor.restoreCustomWordsAfterTranslation(translated);
+                                speakOut(finalOutput);
+                            })
+                            .addOnFailureListener(e -> {
+                                // अगर ट्रांसलेशन मॉडल अभी तैयार नहीं है तो साफ़ टेक्स्ट बोलें
+                                speakOut(cleanText);
+                            });
+                } else {
+                    speakOut(cleanText);
+                }
+            })
+            .addOnFailureListener(e -> e.printStackTrace());
+}
 
     private void speakOut(String textToSpeak) {
         if (isSpeechOn && tts != null && !textToSpeak.isEmpty()) {
