@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
@@ -16,6 +17,7 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -47,7 +49,7 @@ public class OverlayService extends Service {
     private WindowManager windowManager;
     private FrameLayout overlayBox;
     private WindowManager.LayoutParams params;
-    
+
     private boolean isTranslateOn = true;
     private boolean isSpeechOn = true;
     private String lastSpokenText = "";
@@ -69,7 +71,7 @@ public class OverlayService extends Service {
     public void onCreate() {
         super.onCreate();
         startForegroundNotification();
-        
+
         textProcessor = new TextProcessor(this);
         recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
 
@@ -91,13 +93,20 @@ public class OverlayService extends Service {
 
     private void startForegroundNotification() {
         String channelId = "overlay_translator_channel";
-        NotificationChannel channel = new NotificationChannel(channelId, "Game Translator", NotificationManager.IMPORTANCE_LOW);
+        NotificationChannel channel = new NotificationChannel(
+                channelId, "Game Translator", NotificationManager.IMPORTANCE_LOW);
         getSystemService(NotificationManager.class).createNotificationChannel(channel);
+
         Notification notification = new Notification.Builder(this, channelId)
                 .setContentTitle("Game Translator Active")
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .build();
-        startForeground(1, notification);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+        } else {
+            startForeground(1, notification);
+        }
     }
 
     private void setupTransparentOverlayWindow() {
@@ -214,16 +223,34 @@ public class OverlayService extends Service {
         if (intent != null) {
             int resultCode = intent.getIntExtra("RESULT_CODE", -1);
             Intent data = intent.getParcelableExtra("DATA");
+
+            if (resultCode == -1 || data == null) {
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+
             MediaProjectionManager mpManager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
             mediaProjection = mpManager.getMediaProjection(resultCode, data);
 
-            imageReader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 2);
-            virtualDisplay = mediaProjection.createVirtualDisplay("ScreenCapture",
-                    screenWidth, screenHeight, screenDensity,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    imageReader.getSurface(), null, null);
+            if (mediaProjection != null) {
+                // Android 14+ ke liye Callback register karna mandatory hai
+                mediaProjection.registerCallback(new MediaProjection.Callback() {
+                    @Override
+                    public void onStop() {
+                        super.onStop();
+                        stopSelf();
+                    }
+                }, handler);
 
-            startScanningLoop();
+                imageReader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 2);
+                virtualDisplay = mediaProjection.createVirtualDisplay(
+                        "ScreenCapture",
+                        screenWidth, screenHeight, screenDensity,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                        imageReader.getSurface(), null, handler);
+
+                startScanningLoop();
+            }
         }
         return START_NOT_STICKY;
     }
@@ -241,32 +268,37 @@ public class OverlayService extends Service {
     }
 
     private void captureAndProcessBoxArea() {
-        Image image = imageReader.acquireLatestImage();
-        if (image == null) return;
-
+        if (imageReader == null) return;
+        Image image = null;
         try {
+            image = imageReader.acquireLatestImage();
+            if (image == null) return;
+
             Image.Plane[] planes = image.getPlanes();
             ByteBuffer buffer = planes[0].getBuffer();
             int pixelStride = planes[0].getPixelStride();
             int rowStride = planes[0].getRowStride();
             int rowPadding = rowStride - pixelStride * screenWidth;
 
-            Bitmap fullBitmap = Bitmap.createBitmap(screenWidth + rowPadding / pixelStride, screenHeight, Bitmap.Config.ARGB_8888);
+            Bitmap fullBitmap = Bitmap.createBitmap(
+                    screenWidth + rowPadding / pixelStride, screenHeight, Bitmap.Config.ARGB_8888);
             fullBitmap.copyPixelsFromBuffer(buffer);
 
-            int cropX = Math.max(0, params.x);
-            int cropY = Math.max(0, params.y + 60);
+            int cropX = Math.max(0, Math.min(params.x, fullBitmap.getWidth() - 1));
+            int cropY = Math.max(0, Math.min(params.y + 60, fullBitmap.getHeight() - 1));
             int cropW = Math.min(fullBitmap.getWidth() - cropX, params.width);
             int cropH = Math.min(fullBitmap.getHeight() - cropY, Math.max(50, params.height - 60));
 
-            if (cropW > 0 && cropH > 0) {
+            if (cropW > 10 && cropH > 10) {
                 Bitmap croppedBitmap = Bitmap.createBitmap(fullBitmap, cropX, cropY, cropW, cropH);
                 runOCR(croppedBitmap);
             }
         } catch (Exception e) {
             e.printStackTrace();
         } finally {
-            image.close();
+            if (image != null) {
+                image.close();
+            }
         }
     }
 
@@ -303,7 +335,9 @@ public class OverlayService extends Service {
     public void onDestroy() {
         super.onDestroy();
         handler.removeCallbacksAndMessages(null);
-        if (overlayBox != null) windowManager.removeView(overlayBox);
+        try {
+            if (overlayBox != null && windowManager != null) windowManager.removeView(overlayBox);
+        } catch (Exception ignored) {}
         if (tts != null) tts.shutdown();
         if (virtualDisplay != null) virtualDisplay.release();
         if (mediaProjection != null) mediaProjection.stop();
