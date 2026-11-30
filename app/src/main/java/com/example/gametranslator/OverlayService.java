@@ -80,7 +80,13 @@ public class OverlayService extends Service {
                 .setTargetLanguage(TranslateLanguage.HINDI)
                 .build();
         translator = Translation.getClient(options);
-        translator.downloadModelIfNeeded();
+        translator.downloadModelIfNeeded()
+        .addOnSuccessListener(unused -> {
+            // हिंदी मॉडल तैयार है
+        })
+        .addOnFailureListener(e -> {
+            e.printStackTrace();
+        });
 
         tts = new TextToSpeech(this, status -> {
             if (status == TextToSpeech.SUCCESS) {
